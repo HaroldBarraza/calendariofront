@@ -34,6 +34,7 @@ import { neighborhoodsService } from '../services/neighborhoods.service';
 import { placesService } from '../services/places.service';
 import { activitySchema, type ActivityFormData } from '../schemas/activity.schema';
 import { cn } from '../lib/utils';
+import { Modal } from '../components/ui/Modal';
 import type {
   Activity,
   ActivityStatus,
@@ -42,7 +43,6 @@ import type {
   Organization,
   Place,
 } from '../types/api';
-
 const MONTHS = [
   'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
   'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
@@ -50,28 +50,20 @@ const MONTHS = [
 const WEEKDAYS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
 const PLANNING_YEAR = 2027;
 
-const STATUS: Record<
-  ActivityStatus,
-  { label: string; dot: string; pill: string; border: string }
-> = {
+const STATUS: Record<ActivityStatus, { label: string; dot: string; pill: string; border: string }> = {
   PLANNED: { label: 'Planificada', dot: 'bg-blue-500', pill: 'bg-blue-50 text-blue-700 ring-blue-200', border: 'border-blue-500' },
   CONFIRMED: { label: 'Confirmada', dot: 'bg-emerald-500', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200', border: 'border-emerald-500' },
   COMPLETED: { label: 'Realizada', dot: 'bg-purple-500', pill: 'bg-purple-50 text-purple-700 ring-purple-200', border: 'border-purple-500' },
   CANCELLED: { label: 'Cancelada', dot: 'bg-red-500', pill: 'bg-red-50 text-red-700 ring-red-200', border: 'border-red-500' },
 };
 
-interface Cell {
-  date: Date;
-  key: string;
-  inMonth: boolean;
-}
+interface Cell { date: Date; key: string; inMonth: boolean; }
 
 function buildGrid(year: number, month: number): Cell[] {
   const first = new Date(Date.UTC(year, month - 1, 1));
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const startWeekday = (first.getUTCDay() + 6) % 7;
   const cells: Cell[] = [];
-
   const prevLast = new Date(Date.UTC(year, month - 1, 0)).getUTCDate();
   for (let i = startWeekday - 1; i >= 0; i--) {
     const d = new Date(Date.UTC(year, month - 2, prevLast - i));
@@ -92,13 +84,12 @@ function buildGrid(year: number, month: number): Cell[] {
 function formatLongDate(key: string): string {
   const [y, m, d] = key.split('-').map(Number);
   const date = new Date(Date.UTC(y, m - 1, d));
-  const weekday = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'][
-    date.getUTCDay()
-  ];
+  const weekday = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'][date.getUTCDay()];
   return `${weekday}, ${d} de ${MONTHS[m - 1]} de ${y}`;
 }
 
-type ConfirmKind = 'delete' | 'restore' | 'purge' | 'purge-all' | null;
+// ✅ ÚNICO estado para TODAS las confirmaciones
+type ConfirmKind = 'delete' | 'restore' | 'purge' | 'purge-all' | 'discard-form' | null;
 
 export function ActivitiesPage() {
   const role = useAuthStore((s) => s.user?.role);
@@ -106,10 +97,9 @@ export function ActivitiesPage() {
   const isAdmin = role === 'ADMIN';
 
   const today = new Date();
-  const initialMonth =
-    today.getUTCFullYear() === PLANNING_YEAR
-      ? { year: PLANNING_YEAR, month: today.getUTCMonth() + 1 }
-      : { year: PLANNING_YEAR, month: 1 };
+  const initialMonth = today.getUTCFullYear() === PLANNING_YEAR
+    ? { year: PLANNING_YEAR, month: today.getUTCMonth() + 1 }
+    : { year: PLANNING_YEAR, month: 1 };
   const [currentMonth, setCurrentMonth] = useState(initialMonth);
 
   const [byDate, setByDate] = useState<Map<string, Activity[]>>(new Map());
@@ -144,11 +134,7 @@ export function ActivitiesPage() {
       let more = true;
       while (more) {
         const res = await activitiesService.list({
-          dateFrom: from,
-          dateTo: to,
-          includeDeleted: showDeleted,
-          page,
-          limit: 100,
+          dateFrom: from, dateTo: to, includeDeleted: showDeleted, page, limit: 100,
         });
         all.push(...res.data);
         more = page < res.totalPages;
@@ -178,10 +164,7 @@ export function ActivitiesPage() {
     void fetchMonth();
   }, [fetchMonth]);
 
-  const cells = useMemo(
-    () => buildGrid(currentMonth.year, currentMonth.month),
-    [currentMonth],
-  );
+  const cells = useMemo(() => buildGrid(currentMonth.year, currentMonth.month), [currentMonth]);
 
   const filtered = useMemo(() => {
     if (!debouncedSearch && !statusFilter && !orgFilter) return byDate;
@@ -190,8 +173,7 @@ export function ActivitiesPage() {
       const f = list.filter((a) => {
         if (statusFilter && a.status !== statusFilter) return false;
         if (orgFilter && a.organizationId !== orgFilter) return false;
-        if (debouncedSearch && !a.name.toLowerCase().includes(debouncedSearch.toLowerCase()))
-          return false;
+        if (debouncedSearch && !a.name.toLowerCase().includes(debouncedSearch.toLowerCase())) return false;
         return true;
       });
       if (f.length) out.set(key, f);
@@ -216,11 +198,8 @@ export function ActivitiesPage() {
   const [acting, setActing] = useState(false);
 
   const {
-    register,
-    handleSubmit,
-    reset,
-    watch,
-    formState: { errors },
+    register, handleSubmit, reset, watch,
+    formState: { errors, isDirty },
   } = useForm<ActivityFormData>({ resolver: zodResolver(activitySchema) });
 
   const timeDefined = watch('timeDefined');
@@ -229,24 +208,41 @@ export function ActivitiesPage() {
   const currentOrg = useMemo(() => orgs.find((o) => o.id === orgId), [orgs, orgId]);
   const currentPlace = useMemo(() => places.find((p) => p.id === placeId), [places, placeId]);
 
-  const goPrev = () =>
-    setCurrentMonth(({ year, month }) => ({ year, month: month === 1 ? 12 : month - 1 }));
-  const goNext = () =>
-    setCurrentMonth(({ year, month }) => ({ year, month: month === 12 ? 1 : month + 1 }));
-  const goToday = () =>
-    setCurrentMonth(
-      today.getUTCFullYear() === PLANNING_YEAR
-        ? { year: PLANNING_YEAR, month: today.getUTCMonth() + 1 }
-        : { year: PLANNING_YEAR, month: 1 },
-    );
+  const goPrev = () => setCurrentMonth(({ year, month }) => ({ year, month: month === 1 ? 12 : month - 1 }));
+  const goNext = () => setCurrentMonth(({ year, month }) => ({ year, month: month === 12 ? 1 : month + 1 }));
+  const goToday = () => setCurrentMonth(
+    today.getUTCFullYear() === PLANNING_YEAR
+      ? { year: PLANNING_YEAR, month: today.getUTCMonth() + 1 }
+      : { year: PLANNING_YEAR, month: 1 },
+  );
+
+  // ─── Form lifecycle ───
+  const closeFormNow = () => {
+    setFormOpen(false);
+    setConflicts(null);
+    setConfirmKind(null);
+    setConfirmTarget(null);
+  };
+
+  const tryCloseForm = () => {
+    if (isDirty) {
+      setConfirmTarget(null);
+      setConfirmKind('discard-form');
+    } else {
+      closeFormNow();
+    }
+  };
 
   const openCreate = (prefill?: string) => {
+    setSelected(null);
+    setDayKey(null);
+    setConfirmKind(null);
+    setConfirmTarget(null);
     setEditing(null);
     reset({
       name: '',
       description: '',
-      activityDate:
-        prefill ?? `${currentMonth.year}-${String(currentMonth.month).padStart(2, '0')}-01`,
+      activityDate: prefill ?? `${currentMonth.year}-${String(currentMonth.month).padStart(2, '0')}-01`,
       timeDefined: true,
       startTime: '09:00',
       status: 'PLANNED',
@@ -260,6 +256,9 @@ export function ActivitiesPage() {
   };
 
   const openEdit = (a: Activity) => {
+    setDayKey(null);
+    setConfirmKind(null);
+    setConfirmTarget(null);
     setEditing(a);
     reset({
       name: a.name,
@@ -279,13 +278,7 @@ export function ActivitiesPage() {
   };
 
   const onSubmit = async (values: ActivityFormData) => {
-    if (
-      values.timeDefined &&
-      values.startTime &&
-      values.placeId &&
-      values.organizationId &&
-      !conflicts
-    ) {
+    if (values.timeDefined && values.startTime && values.placeId && values.organizationId && !conflicts) {
       try {
         const r = await activitiesService.checkConflicts({
           activityDate: values.activityDate,
@@ -299,9 +292,7 @@ export function ActivitiesPage() {
           setConflicts(r.conflicts);
           return;
         }
-      } catch {
-        /* si falla el check, dejamos guardar */
-      }
+      } catch { /* ignore */ }
     }
 
     setSaving(true);
@@ -326,13 +317,12 @@ export function ActivitiesPage() {
         await activitiesService.create(payload);
         toast.success('Actividad creada');
       }
+      // Guardado exitoso → cerrar sin preguntar
       setFormOpen(false);
       setConflicts(null);
       await fetchMonth();
     } catch (e: unknown) {
-      const msg =
-        (e as { response?: { data?: { message?: string } } }).response?.data?.message ??
-        'No se pudo guardar';
+      const msg = (e as { response?: { data?: { message?: string } } }).response?.data?.message ?? 'No se pudo guardar';
       toast.error(msg);
     } finally {
       setSaving(false);
@@ -340,6 +330,10 @@ export function ActivitiesPage() {
   };
 
   const confirmAction = async () => {
+    if (confirmKind === 'discard-form') {
+      closeFormNow();
+      return;
+    }
     if (!confirmKind) return;
     setActing(true);
     try {
@@ -361,9 +355,7 @@ export function ActivitiesPage() {
       setSelected(null);
       await fetchMonth();
     } catch (e: unknown) {
-      const msg =
-        (e as { response?: { data?: { message?: string } } }).response?.data?.message ??
-        'No se pudo completar la acción';
+      const msg = (e as { response?: { data?: { message?: string } } }).response?.data?.message ?? 'No se pudo completar la acción';
       toast.error(msg);
     } finally {
       setActing(false);
@@ -371,6 +363,31 @@ export function ActivitiesPage() {
   };
 
   const todayKey = new Date().toISOString().slice(0, 10);
+
+  // Textos dinámicos del ConfirmDialog
+  const confirmTitle =
+    confirmKind === 'delete' ? 'Eliminar actividad'
+    : confirmKind === 'restore' ? 'Restaurar actividad'
+    : confirmKind === 'purge' ? 'Eliminar permanentemente'
+    : confirmKind === 'purge-all' ? 'Limpiar TODAS las actividades'
+    : confirmKind === 'discard-form' ? 'Descartar cambios'
+    : '';
+
+  const confirmMessage =
+    confirmKind === 'delete' ? `¿Eliminar "${confirmTarget?.name}"? Podrás restaurarla después.`
+    : confirmKind === 'restore' ? `¿Restaurar "${confirmTarget?.name}"?`
+    : confirmKind === 'purge' ? `¿Eliminar "${confirmTarget?.name}" PERMANENTEMENTE? Esta acción NO se puede deshacer.`
+    : confirmKind === 'purge-all' ? 'Esto eliminará TODAS las actividades. Esta acción NO se puede deshacer. ¿Continuar?'
+    : confirmKind === 'discard-form' ? 'Tienes cambios sin guardar. ¿Seguro que quieres cerrar y descartarlos?'
+    : '';
+
+  const confirmLabel =
+    confirmKind === 'delete' ? 'Eliminar'
+    : confirmKind === 'restore' ? 'Restaurar'
+    : confirmKind === 'purge' ? 'Eliminar para siempre'
+    : confirmKind === 'purge-all' ? 'Sí, eliminar todo'
+    : confirmKind === 'discard-form' ? 'Descartar'
+    : '';
 
   return (
     <section className="space-y-5">
@@ -386,10 +403,7 @@ export function ActivitiesPage() {
           {isAdmin && (
             <Button
               variant="danger"
-              onClick={() => {
-                setConfirmTarget({ id: 'all' } as Activity);
-                setConfirmKind('purge-all');
-              }}
+              onClick={() => { setConfirmTarget(null); setConfirmKind('purge-all'); }}
               icon={<Trash2 className="h-4 w-4" />}
             >
               Limpiar todo
@@ -405,27 +419,16 @@ export function ActivitiesPage() {
 
       <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm xl:flex-row xl:items-center xl:justify-between">
         <div className="flex items-center gap-1">
-          <button
-            onClick={goPrev}
-            className="rounded-full p-2 text-slate-500 hover:bg-slate-100"
-            aria-label="Mes anterior"
-          >
+          <button onClick={goPrev} className="rounded-full p-2 text-slate-500 hover:bg-slate-100" aria-label="Mes anterior">
             <ChevronLeft className="h-4 w-4" />
           </button>
           <h2 className="min-w-[130px] text-center text-sm font-bold text-slate-900">
             {MONTHS[currentMonth.month - 1]} {currentMonth.year}
           </h2>
-          <button
-            onClick={goNext}
-            className="rounded-full p-2 text-slate-500 hover:bg-slate-100"
-            aria-label="Mes siguiente"
-          >
+          <button onClick={goNext} className="rounded-full p-2 text-slate-500 hover:bg-slate-100" aria-label="Mes siguiente">
             <ChevronRight className="h-4 w-4" />
           </button>
-          <button
-            onClick={goToday}
-            className="ml-2 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-          >
+          <button onClick={goToday} className="ml-2 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">
             Hoy
           </button>
         </div>
@@ -438,13 +441,13 @@ export function ActivitiesPage() {
               placeholder="Buscar actividad..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs outline-none placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
             />
           </div>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-600 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-600"
           >
             <option value="">Todos los estados</option>
             <option value="PLANNED">Planificadas</option>
@@ -455,12 +458,10 @@ export function ActivitiesPage() {
           <select
             value={orgFilter}
             onChange={(e) => setOrgFilter(e.target.value)}
-            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-600 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-600"
           >
             <option value="">Todas las organizaciones</option>
-            {orgs.map((o) => (
-              <option key={o.id} value={o.id}>{o.name}</option>
-            ))}
+            {orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
           </select>
           <label className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-600">
             <input
@@ -475,17 +476,9 @@ export function ActivitiesPage() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-          Estados
-        </span>
+        <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Estados</span>
         {Object.values(STATUS).map((s) => (
-          <span
-            key={s.label}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold ring-1',
-              s.pill,
-            )}
-          >
+          <span key={s.label} className={cn('inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold ring-1', s.pill)}>
             <span className={cn('h-1.5 w-1.5 rounded-full', s.dot)} />
             {s.label}
           </span>
@@ -496,13 +489,7 @@ export function ActivitiesPage() {
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50/80">
           {WEEKDAYS.map((d, i) => (
-            <div
-              key={d}
-              className={cn(
-                'px-2 py-3 text-center text-[10px] font-bold uppercase tracking-wider',
-                i > 4 ? 'text-blue-500' : 'text-slate-500',
-              )}
-            >
+            <div key={d} className={cn('px-2 py-3 text-center text-[10px] font-bold uppercase tracking-wider', i > 4 ? 'text-blue-500' : 'text-slate-500')}>
               {d}
             </div>
           ))}
@@ -523,14 +510,10 @@ export function ActivitiesPage() {
                 )}
               >
                 <div className={cn('mb-2 flex justify-end', !cell.inMonth && 'opacity-40')}>
-                  <span
-                    className={cn(
-                      'grid h-7 w-7 place-items-center rounded-full text-xs font-semibold',
-                      isToday
-                        ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/30'
-                        : 'text-slate-500 group-hover:bg-white',
-                    )}
-                  >
+                  <span className={cn(
+                    'grid h-7 w-7 place-items-center rounded-full text-xs font-semibold',
+                    isToday ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/30' : 'text-slate-500 group-hover:bg-white',
+                  )}>
                     {cell.date.getUTCDate()}
                   </span>
                 </div>
@@ -539,10 +522,7 @@ export function ActivitiesPage() {
                   {list.slice(0, 2).map((a) => (
                     <span
                       key={a.id}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelected(a);
-                      }}
+                      onClick={(e) => { e.stopPropagation(); setSelected(a); }}
                       title={`${a.timeDefined && a.startTime ? a.startTime.slice(11, 16) + ' · ' : ''}${a.name}`}
                       className={cn(
                         'flex cursor-pointer items-center gap-1.5 truncate rounded-full border border-transparent bg-slate-50 px-2 py-1 text-left text-[10px] font-medium text-slate-600 transition hover:-translate-y-0.5 hover:border-slate-200 hover:bg-white hover:shadow-sm',
@@ -557,9 +537,7 @@ export function ActivitiesPage() {
                     </span>
                   ))}
                   {list.length > 2 && (
-                    <span className="block px-2 text-[10px] font-semibold text-slate-400">
-                      +{list.length - 2} más
-                    </span>
+                    <span className="block px-2 text-[10px] font-semibold text-slate-400">+{list.length - 2} más</span>
                   )}
                 </div>
 
@@ -567,9 +545,7 @@ export function ActivitiesPage() {
                   {list.slice(0, 4).map((a) => (
                     <span key={a.id} className={cn('h-2 w-2 rounded-full', STATUS[a.status].dot)} />
                   ))}
-                  {list.length > 4 && (
-                    <span className="text-[9px] font-bold text-slate-400">+</span>
-                  )}
+                  {list.length > 4 && <span className="text-[9px] font-bold text-slate-400">+</span>}
                 </div>
               </button>
             );
@@ -578,34 +554,15 @@ export function ActivitiesPage() {
       </div>
 
       {dayKey && (
-        <Modal onClose={() => setDayKey(null)}>
-          <div className="flex items-start justify-between">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-blue-600">
-                Agenda del día
-              </p>
-              <h2 className="mt-1 text-2xl font-bold text-slate-950">{formatLongDate(dayKey)}</h2>
-            </div>
-            <button
-              onClick={() => setDayKey(null)}
-              className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"
-              aria-label="Cerrar"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-
-          <div className="mt-6 space-y-3">
+        <Modal onClose={() => setDayKey(null)} title={formatLongDate(dayKey)}>
+          <div className="space-y-3">
             {(filtered.get(dayKey) ?? []).length === 0 ? (
               <p className="text-sm text-slate-500">Sin actividades registradas para este día.</p>
             ) : (
               (filtered.get(dayKey) ?? []).map((a) => (
                 <button
                   key={a.id}
-                  onClick={() => {
-                    setDayKey(null);
-                    setSelected(a);
-                  }}
+                  onClick={() => { setDayKey(null); setSelected(a); }}
                   className={cn(
                     'w-full rounded-xl border border-slate-200 border-l-4 p-4 text-left transition hover:-translate-y-0.5 hover:shadow-md',
                     STATUS[a.status].border,
@@ -614,32 +571,18 @@ export function ActivitiesPage() {
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className={cn('text-sm font-bold text-slate-900', a.deletedAt && 'line-through')}>
-                        {a.name}
-                      </p>
+                      <p className={cn('text-sm font-bold text-slate-900', a.deletedAt && 'line-through')}>{a.name}</p>
                       <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                         {a.timeDefined && a.startTime ? (
-                          <>
-                            <Clock3 className="h-3.5 w-3.5" />
-                            {a.startTime.slice(11, 16)}
-                          </>
+                          <><Clock3 className="h-3.5 w-3.5" />{a.startTime.slice(11, 16)}</>
                         ) : (
-                          <>
-                            <CalendarX className="h-3.5 w-3.5 text-amber-500" />
-                            Sin hora
-                          </>
+                          <><CalendarX className="h-3.5 w-3.5 text-amber-500" />Sin hora</>
                         )}
                         <span className="text-slate-300">•</span>
-                        <MapPin className="h-3.5 w-3.5" />
-                        {a.place.name}
+                        <MapPin className="h-3.5 w-3.5" />{a.place.name}
                       </p>
                     </div>
-                    <span
-                      className={cn(
-                        'rounded-full px-2.5 py-1 text-[10px] font-semibold ring-1',
-                        STATUS[a.status].pill,
-                      )}
-                    >
+                    <span className={cn('rounded-full px-2.5 py-1 text-[10px] font-semibold ring-1', STATUS[a.status].pill)}>
                       {STATUS[a.status].label}
                     </span>
                   </div>
@@ -647,17 +590,9 @@ export function ActivitiesPage() {
               ))
             )}
           </div>
-
           {canWrite && (
             <div className="mt-5 flex justify-end">
-              <Button
-                onClick={() => {
-                  openCreate(dayKey);
-                  setDayKey(null);
-                }}
-                size="sm"
-                icon={<Plus className="h-4 w-4" />}
-              >
+              <Button onClick={() => { openCreate(dayKey); setDayKey(null); }} size="sm" icon={<Plus className="h-4 w-4" />}>
                 Nueva actividad este día
               </Button>
             </div>
@@ -666,45 +601,18 @@ export function ActivitiesPage() {
       )}
 
       {selected && (
-        <Modal onClose={() => setSelected(null)}>
-          <div className="flex items-start justify-between">
-            <div>
-              <div className="flex items-center gap-2">
-                <span className={cn('h-2 w-2 rounded-full', STATUS[selected.status].dot)} />
-                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Detalle de actividad
-                </span>
-              </div>
-              <h2 className="mt-2 text-2xl font-bold tracking-tight text-slate-950">
-                {selected.name}
-              </h2>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <span
-                  className={cn(
-                    'rounded-full px-2.5 py-1 text-xs font-semibold ring-1',
-                    STATUS[selected.status].pill,
-                  )}
-                >
-                  {STATUS[selected.status].label}
-                </span>
-                {selected.timeDefined && selected.startTime ? (
-                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
-                    {selected.startTime.slice(11, 16)} hrs
-                  </span>
-                ) : (
-                  <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700">
-                    Sin hora definida
-                  </span>
-                )}
-              </div>
-            </div>
-            <button
-              onClick={() => setSelected(null)}
-              className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"
-              aria-label="Cerrar"
-            >
-              <X className="h-5 w-5" />
-            </button>
+        <Modal onClose={() => setSelected(null)} title={selected.name}>
+          <div className="flex flex-wrap gap-2">
+            <span className={cn('rounded-full px-2.5 py-1 text-xs font-semibold ring-1', STATUS[selected.status].pill)}>
+              {STATUS[selected.status].label}
+            </span>
+            {selected.timeDefined && selected.startTime ? (
+              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
+                {selected.startTime.slice(11, 16)} hrs
+              </span>
+            ) : (
+              <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700">Sin hora definida</span>
+            )}
           </div>
 
           {selected.deletedAt && (
@@ -713,19 +621,15 @@ export function ActivitiesPage() {
             </div>
           )}
 
-          <div className="mt-7 grid gap-4 sm:grid-cols-2">
-            <Meta
-              icon={CalendarDays}
-              label="Fecha"
-              value={formatLongDate(selected.activityDate.slice(0, 10))}
-            />
+          <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            <Meta icon={CalendarDays} label="Fecha" value={formatLongDate(selected.activityDate.slice(0, 10))} />
             <Meta icon={MapPin} label="Lugar" value={`${selected.place.name} — ${selected.place.address}`} />
             <Meta icon={Building2} label="Organización" value={selected.organization.name} />
             <Meta icon={MapPin} label="Barrio" value={selected.neighborhood.name} />
           </div>
 
           {selected.description && (
-            <div className="mt-5 rounded-xl bg-slate-50 p-4">
+            <div className="mt-4 rounded-xl bg-slate-50 p-4">
               <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Descripción</p>
               <p className="mt-2 text-sm leading-6 text-slate-600">{selected.description}</p>
             </div>
@@ -739,49 +643,24 @@ export function ActivitiesPage() {
           )}
 
           {canWrite && (
-            <div className="mt-6 flex flex-wrap justify-end gap-3">
+            <div className="mt-5 flex flex-wrap justify-end gap-3">
               {selected.deletedAt ? (
                 <>
-                  <Button
-                    variant="secondary"
-                    onClick={() => {
-                      setConfirmTarget(selected);
-                      setConfirmKind('restore');
-                    }}
-                    icon={<RotateCcw className="h-4 w-4" />}
-                  >
+                  <Button variant="secondary" onClick={() => { setConfirmTarget(selected); setConfirmKind('restore'); }} icon={<RotateCcw className="h-4 w-4" />}>
                     Restaurar
                   </Button>
                   {isAdmin && (
-                    <Button
-                      variant="danger"
-                      onClick={() => {
-                        setConfirmTarget(selected);
-                        setConfirmKind('purge');
-                      }}
-                      icon={<Trash2 className="h-4 w-4" />}
-                    >
+                    <Button variant="danger" onClick={() => { setConfirmTarget(selected); setConfirmKind('purge'); }} icon={<Trash2 className="h-4 w-4" />}>
                       Eliminar para siempre
                     </Button>
                   )}
                 </>
               ) : (
                 <>
-                  <Button
-                    variant="outline"
-                    onClick={() => openEdit(selected)}
-                    icon={<Pencil className="h-4 w-4" />}
-                  >
+                  <Button variant="outline" onClick={() => openEdit(selected)} icon={<Pencil className="h-4 w-4" />}>
                     Editar
                   </Button>
-                  <Button
-                    variant="danger"
-                    onClick={() => {
-                      setConfirmTarget(selected);
-                      setConfirmKind('delete');
-                    }}
-                    icon={<Trash2 className="h-4 w-4" />}
-                  >
+                  <Button variant="danger" onClick={() => { setConfirmTarget(selected); setConfirmKind('delete'); }} icon={<Trash2 className="h-4 w-4" />}>
                     Eliminar
                   </Button>
                 </>
@@ -792,26 +671,8 @@ export function ActivitiesPage() {
       )}
 
       {formOpen && (
-        <Modal onClose={() => { setFormOpen(false); setConflicts(null); }}>
-          <div className="flex items-start justify-between">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-blue-600">
-                {editing ? 'Editar actividad' : 'Nueva actividad'}
-              </p>
-              <h2 className="mt-1 text-2xl font-bold text-slate-950">
-                {editing ? 'Modifica los datos' : 'Registra una actividad'}
-              </h2>
-            </div>
-            <button
-              onClick={() => { setFormOpen(false); setConflicts(null); }}
-              className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"
-              aria-label="Cerrar"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-
-          <form className="mt-6 space-y-3" onSubmit={handleSubmit(onSubmit)}>
+        <Modal onClose={tryCloseForm} title={editing ? 'Editar actividad' : 'Nueva actividad'}>
+          <form className="space-y-3" onSubmit={handleSubmit(onSubmit)}>
             <Input label="Nombre *" id="name" {...register('name')} error={errors.name?.message} />
             <Textarea label="Descripción" id="description" rows={2} {...register('description')} />
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -831,70 +692,43 @@ export function ActivitiesPage() {
                 <option value="CANCELLED">Cancelada</option>
               </Select>
             </div>
-
             <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2">
-              <input
-                type="checkbox"
-                id="timeDefined"
-                {...register('timeDefined')}
-                className="h-4 w-4 rounded border-slate-300"
-              />
-              <label htmlFor="timeDefined" className="text-sm text-slate-700">
-                La actividad tiene hora definida
-              </label>
+              <input type="checkbox" id="timeDefined" {...register('timeDefined')} className="h-4 w-4 rounded border-slate-300" />
+              <label htmlFor="timeDefined" className="text-sm text-slate-700">La actividad tiene hora definida</label>
             </div>
-
             {timeDefined && (
-              <Input
-                label="Hora de inicio *"
-                id="startTime"
-                type="time"
-                {...register('startTime')}
-                error={errors.startTime?.message}
-              />
+              <Input label="Hora de inicio *" id="startTime" type="time" {...register('startTime')} error={errors.startTime?.message} />
             )}
-
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Select label="Organización *" id="organizationId" {...register('organizationId')} error={errors.organizationId?.message}>
                 <option value="">Selecciona…</option>
                 {orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                {currentOrg && !orgs.find((o) => o.id === currentOrg.id) && (
-                  <option value={currentOrg.id}>{currentOrg.name}</option>
-                )}
+                {currentOrg && !orgs.find((o) => o.id === currentOrg.id) && <option value={currentOrg.id}>{currentOrg.name}</option>}
               </Select>
               <Select label="Barrio *" id="neighborhoodId" {...register('neighborhoodId')} error={errors.neighborhoodId?.message}>
                 <option value="">Selecciona…</option>
                 {neighborhoods.map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
               </Select>
             </div>
-
             <Select label="Lugar *" id="placeId" {...register('placeId')} error={errors.placeId?.message}>
               <option value="">Selecciona…</option>
               {places.map((p) => <option key={p.id} value={p.id}>{p.name} — {p.address}</option>)}
-              {currentPlace && !places.find((p) => p.id === currentPlace.id) && (
-                <option value={currentPlace.id}>{currentPlace.name} — {currentPlace.address}</option>
-              )}
+              {currentPlace && !places.find((p) => p.id === currentPlace.id) && <option value={currentPlace.id}>{currentPlace.name} — {currentPlace.address}</option>}
             </Select>
-
             <Textarea label="Observaciones" id="observations" rows={2} {...register('observations')} />
 
             {conflicts && conflicts.length > 0 && (
               <div className="rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
                 <p className="flex items-center gap-2 text-sm font-semibold text-amber-900">
-                  <AlertTriangle className="h-4 w-4" />
-                  Se detectaron conflictos
+                  <AlertTriangle className="h-4 w-4" />Se detectaron conflictos
                 </p>
                 <ul className="mt-2 space-y-1">
                   {conflicts.map((c) => (
                     <li key={c.activityId} className="text-xs text-amber-800">
-                      <span
-                        className={cn(
-                          'mr-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1',
-                          c.level === 'HIGH'
-                            ? 'bg-red-50 text-red-700 ring-red-200'
-                            : 'bg-amber-50 text-amber-700 ring-amber-200',
-                        )}
-                      >
+                      <span className={cn(
+                        'mr-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1',
+                        c.level === 'HIGH' ? 'bg-red-50 text-red-700 ring-red-200' : 'bg-amber-50 text-amber-700 ring-amber-200',
+                      )}>
                         {c.level === 'HIGH' ? 'Alto' : 'Advertencia'}
                       </span>
                       {c.reason}: <strong>{c.activityName}</strong>
@@ -905,12 +739,7 @@ export function ActivitiesPage() {
             )}
 
             <div className="flex justify-end gap-3 pt-2">
-              <Button
-                variant="outline"
-                type="button"
-                onClick={() => { setFormOpen(false); setConflicts(null); }}
-                disabled={saving}
-              >
+              <Button variant="outline" type="button" onClick={tryCloseForm} disabled={saving}>
                 Cancelar
               </Button>
               <Button type="submit" loading={saving}>
@@ -921,37 +750,14 @@ export function ActivitiesPage() {
         </Modal>
       )}
 
+      {/* ✅ UN SOLO ConfirmDialog para todos los casos → no puede haber stacking */}
       <ConfirmDialog
-        open={Boolean((confirmTarget && confirmKind) || confirmKind === 'purge-all')}
-        title={
-          confirmKind === 'delete'
-            ? 'Eliminar actividad'
-            : confirmKind === 'restore'
-              ? 'Restaurar actividad'
-              : confirmKind === 'purge'
-                ? 'Eliminar permanentemente'
-                : 'Limpiar TODAS las actividades'
-        }
-        message={
-          confirmKind === 'delete'
-            ? `¿Eliminar "${confirmTarget?.name}"? Podrás restaurarla después.`
-            : confirmKind === 'restore'
-              ? `¿Restaurar "${confirmTarget?.name}"?`
-              : confirmKind === 'purge'
-                ? `¿Eliminar "${confirmTarget?.name}" PERMANENTEMENTE? Esta acción NO se puede deshacer.`
-                : `Esto eliminará TODAS las actividades de la base de datos. Esta acción NO se puede deshacer. ¿Continuar?`
-        }
-        confirmLabel={
-          confirmKind === 'delete'
-            ? 'Eliminar'
-            : confirmKind === 'restore'
-              ? 'Restaurar'
-              : confirmKind === 'purge'
-                ? 'Eliminar para siempre'
-                : 'Sí, eliminar todo'
-        }
-        variant={confirmKind === 'restore' ? 'primary' : 'danger'}
-        loading={acting}
+        open={Boolean(confirmKind)}
+        title={confirmTitle}
+        message={confirmMessage}
+        confirmLabel={confirmLabel}
+        variant={confirmKind === 'restore' || confirmKind === 'discard-form' ? 'primary' : 'danger'}
+        loading={acting && confirmKind !== 'discard-form'}
         onConfirm={confirmAction}
         onCancel={() => { setConfirmTarget(null); setConfirmKind(null); }}
       />
@@ -959,31 +765,7 @@ export function ActivitiesPage() {
   );
 }
 
-function Modal({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
-  return (
-    <div
-      className="fixed inset-0 z-[60] grid place-items-center bg-slate-950/40 p-4 backdrop-blur-sm"
-      onMouseDown={onClose}
-    >
-      <div
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function Meta({
-  icon: Icon,
-  label,
-  value,
-}: {
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  value: string;
-}) {
+function Meta({ icon: Icon, label, value }: { icon: React.ComponentType<{ className?: string }>; label: string; value: string }) {
   return (
     <div className="flex items-start gap-3">
       <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-600">

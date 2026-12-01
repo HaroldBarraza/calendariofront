@@ -19,31 +19,43 @@ import { organizationsService, type OrganizationInput } from '../services/organi
 import { organizationSchema, type OrganizationFormData } from '../schemas/catalog.schema';
 import type { Organization } from '../types/api';
 
+type ConfirmKind = 'deactivate' | 'discard-form' | null;
+
 export function OrganizationsPage() {
   const role = useAuthStore((s) => s.user?.role);
   const canWrite = role === 'ADMIN';
 
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search);
-  const list = usePaginatedList<Organization>({
-    endpoint: '/organizations',
-    initialLimit: 10,
-  });
-  // sincroniza search con el hook
+  const list = usePaginatedList<Organization>({ endpoint: '/organizations', initialLimit: 10 });
   if (list.search !== debouncedSearch) list.setSearch(debouncedSearch);
 
   const [editing, setEditing] = useState<Organization | null>(null);
   const [openForm, setOpenForm] = useState(false);
   const [target, setTarget] = useState<Organization | null>(null);
-  const [deactivating, setDeactivating] = useState(false);
+  const [confirmKind, setConfirmKind] = useState<ConfirmKind>(null);
   const [saving, setSaving] = useState(false);
+  const [acting, setActing] = useState(false);
 
   const {
-    register,
-    handleSubmit,
-    reset,
-    formState: { errors },
+    register, handleSubmit, reset,
+    formState: { errors, isDirty },
   } = useForm<OrganizationFormData>({ resolver: zodResolver(organizationSchema) });
+
+  const closeFormNow = () => {
+    setOpenForm(false);
+    setConfirmKind(null);
+    setTarget(null);
+  };
+
+  const tryCloseForm = () => {
+    if (isDirty) {
+      setTarget(null);
+      setConfirmKind('discard-form');
+    } else {
+      closeFormNow();
+    }
+  };
 
   const openCreate = () => {
     setEditing(null);
@@ -80,28 +92,32 @@ export function OrganizationsPage() {
       }
       setOpenForm(false);
       list.refetch();
-    } catch (error: unknown) {
-      const msg =
-        (error as { response?: { data?: { message?: string } } }).response?.data?.message ??
-        'No se pudo guardar';
+    } catch (e: unknown) {
+      const msg = (e as { response?: { data?: { message?: string } } }).response?.data?.message ?? 'No se pudo guardar';
       toast.error(msg);
     } finally {
       setSaving(false);
     }
   };
 
-  const confirmDeactivate = async () => {
-    if (!target) return;
-    setDeactivating(true);
-    try {
-      await organizationsService.deactivate(target.id);
-      toast.success('Organización desactivada');
-      setTarget(null);
-      list.refetch();
-    } catch {
-      toast.error('No se pudo desactivar');
-    } finally {
-      setDeactivating(false);
+  const confirmAction = async () => {
+    if (confirmKind === 'discard-form') {
+      closeFormNow();
+      return;
+    }
+    if (confirmKind === 'deactivate' && target) {
+      setActing(true);
+      try {
+        await organizationsService.deactivate(target.id);
+        toast.success('Organización desactivada');
+        setTarget(null);
+        setConfirmKind(null);
+        list.refetch();
+      } catch {
+        toast.error('No se pudo desactivar');
+      } finally {
+        setActing(false);
+      }
     }
   };
 
@@ -110,13 +126,11 @@ export function OrganizationsPage() {
       <PageHeader
         title="Organizaciones"
         description="Catálogo de organizaciones responsables de actividades"
-        actions={
-          canWrite && (
-            <Button onClick={openCreate} icon={<Plus className="h-4 w-4" />}>
-              Nueva organización
-            </Button>
-          )
-        }
+        actions={canWrite && (
+          <Button onClick={openCreate} icon={<Plus className="h-4 w-4" />}>
+            Nueva organización
+          </Button>
+        )}
       />
 
       <input
@@ -150,37 +164,23 @@ export function OrganizationsPage() {
                 <tr key={o.id}>
                   <td className="px-4 py-3">
                     <p className="font-medium text-slate-900">{o.name}</p>
-                    {o.description && (
-                      <p className="text-xs text-slate-500 line-clamp-1">{o.description}</p>
-                    )}
+                    {o.description && <p className="text-xs text-slate-500 line-clamp-1">{o.description}</p>}
                   </td>
                   <td className="px-4 py-3 text-slate-600">
                     {o.contactName ?? '—'}
-                    {o.contactPhone && (
-                      <span className="block text-xs text-slate-400">{o.contactPhone}</span>
-                    )}
+                    {o.contactPhone && <span className="block text-xs text-slate-400">{o.contactPhone}</span>}
                   </td>
                   <td className="px-4 py-3">
-                    <Badge variant={o.isActive ? 'green' : 'gray'}>
-                      {o.isActive ? 'Activa' : 'Inactiva'}
-                    </Badge>
+                    <Badge variant={o.isActive ? 'green' : 'gray'}>{o.isActive ? 'Activa' : 'Inactiva'}</Badge>
                   </td>
                   <td className="px-4 py-3 text-right">
                     {canWrite && (
                       <div className="flex justify-end gap-1">
-                        <button
-                          onClick={() => openEdit(o)}
-                          className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                          title="Editar"
-                        >
+                        <button onClick={() => openEdit(o)} className="rounded p-1.5 text-slate-500 hover:bg-slate-100" title="Editar">
                           <Pencil className="h-4 w-4" />
                         </button>
                         {o.isActive && (
-                          <button
-                            onClick={() => setTarget(o)}
-                            className="rounded p-1.5 text-red-500 hover:bg-red-50"
-                            title="Desactivar"
-                          >
+                          <button onClick={() => { setTarget(o); setConfirmKind('deactivate'); }} className="rounded p-1.5 text-red-500 hover:bg-red-50" title="Desactivar">
                             <PowerOff className="h-4 w-4" />
                           </button>
                         )}
@@ -192,30 +192,21 @@ export function OrganizationsPage() {
             </tbody>
           </table>
 
-          {/* Vista móvil como tarjetas */}
           <ul className="divide-y divide-slate-100 sm:hidden">
             {list.data.map((o) => (
               <li key={o.id} className="p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <p className="font-medium text-slate-900">{o.name}</p>
-                    {o.contactName && (
-                      <p className="text-xs text-slate-500">{o.contactName}</p>
-                    )}
+                    {o.contactName && <p className="text-xs text-slate-500">{o.contactName}</p>}
                   </div>
-                  <Badge variant={o.isActive ? 'green' : 'gray'}>
-                    {o.isActive ? 'Activa' : 'Inactiva'}
-                  </Badge>
+                  <Badge variant={o.isActive ? 'green' : 'gray'}>{o.isActive ? 'Activa' : 'Inactiva'}</Badge>
                 </div>
                 {canWrite && (
                   <div className="mt-2 flex gap-2">
-                    <Button size="sm" variant="secondary" onClick={() => openEdit(o)}>
-                      Editar
-                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => openEdit(o)}>Editar</Button>
                     {o.isActive && (
-                      <Button size="sm" variant="danger" onClick={() => setTarget(o)}>
-                        Desactivar
-                      </Button>
+                      <Button size="sm" variant="danger" onClick={() => { setTarget(o); setConfirmKind('deactivate'); }}>Desactivar</Button>
                     )}
                   </div>
                 )}
@@ -225,55 +216,42 @@ export function OrganizationsPage() {
         </div>
       )}
 
-      <Pagination
-        page={list.page}
-        totalPages={list.totalPages}
-        total={list.total}
-        onPageChange={list.setPage}
-      />
+      <Pagination page={list.page} totalPages={list.totalPages} total={list.total} onPageChange={list.setPage} />
 
-      <Modal
-        open={openForm}
-        onClose={() => setOpenForm(false)}
-        title={editing ? 'Editar organización' : 'Nueva organización'}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setOpenForm(false)} disabled={saving}>
-              Cancelar
-            </Button>
-            <Button onClick={handleSubmit(onSubmit)} loading={saving}>
-              {editing ? 'Guardar cambios' : 'Crear'}
-            </Button>
-          </>
-        }
-      >
-        <form className="space-y-3" onSubmit={handleSubmit(onSubmit)}>
-          <Input
-            label="Nombre *"
-            id="name"
-            {...register('name')}
-            error={errors.name?.message}
-          />
-          <Textarea
-            label="Descripción"
-            id="description"
-            rows={3}
-            {...register('description')}
-          />
-          <Input label="Responsable" id="contactName" {...register('contactName')} />
-          <Input label="Teléfono" id="contactPhone" {...register('contactPhone')} />
-        </form>
-      </Modal>
+      {openForm && (
+        <Modal
+          open={openForm}
+          onClose={tryCloseForm}
+          title={editing ? 'Editar organización' : 'Nueva organización'}
+          footer={
+            <>
+              <Button variant="secondary" onClick={tryCloseForm} disabled={saving}>Cancelar</Button>
+              <Button onClick={handleSubmit(onSubmit)} loading={saving}>
+                {editing ? 'Guardar cambios' : 'Crear'}
+              </Button>
+            </>
+          }
+        >
+          <form className="space-y-3" onSubmit={handleSubmit(onSubmit)}>
+            <Input label="Nombre *" id="name" {...register('name')} error={errors.name?.message} />
+            <Textarea label="Descripción" id="description" rows={3} {...register('description')} />
+            <Input label="Responsable" id="contactName" {...register('contactName')} />
+            <Input label="Teléfono" id="contactPhone" {...register('contactPhone')} />
+          </form>
+        </Modal>
+      )}
 
       <ConfirmDialog
-        open={Boolean(target)}
-        title="Desactivar organización"
-        message={`¿Confirmas desactivar "${target?.name}"? Podrás reactivarla más adelante.`}
-        confirmLabel="Desactivar"
+        open={Boolean(confirmKind)}
+        title={confirmKind === 'deactivate' ? 'Desactivar organización' : 'Descartar cambios'}
+        message={confirmKind === 'deactivate'
+          ? `¿Confirmas desactivar "${target?.name}"? Podrás reactivarla más adelante.`
+          : 'Tienes cambios sin guardar. ¿Seguro que quieres cerrar y descartarlos?'}
+        confirmLabel={confirmKind === 'deactivate' ? 'Desactivar' : 'Descartar'}
         variant="danger"
-        loading={deactivating}
-        onConfirm={confirmDeactivate}
-        onCancel={() => setTarget(null)}
+        loading={acting}
+        onConfirm={confirmAction}
+        onCancel={() => { setTarget(null); setConfirmKind(null); }}
       />
     </div>
   );

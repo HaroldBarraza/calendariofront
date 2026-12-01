@@ -19,6 +19,8 @@ import { placesService } from '../services/places.service';
 import { placeSchema, type PlaceFormData } from '../schemas/catalog.schema';
 import type { Place } from '../types/api';
 
+type ConfirmKind = 'deactivate' | 'discard-form' | null;
+
 export function PlacesPage() {
   const role = useAuthStore((s) => s.user?.role);
   const canWrite = role === 'ADMIN';
@@ -31,18 +33,36 @@ export function PlacesPage() {
   const [editing, setEditing] = useState<Place | null>(null);
   const [openForm, setOpenForm] = useState(false);
   const [target, setTarget] = useState<Place | null>(null);
+  const [confirmKind, setConfirmKind] = useState<ConfirmKind>(null);
   const [saving, setSaving] = useState(false);
-  const [deactivating, setDeactivating] = useState(false);
+  const [acting, setActing] = useState(false);
 
-  const { register, handleSubmit, reset, formState: { errors } } = useForm<PlaceFormData>({
-    resolver: zodResolver(placeSchema),
-  });
+  const {
+    register, handleSubmit, reset,
+    formState: { errors, isDirty },
+  } = useForm<PlaceFormData>({ resolver: zodResolver(placeSchema) });
+
+  const closeFormNow = () => {
+    setOpenForm(false);
+    setConfirmKind(null);
+    setTarget(null);
+  };
+
+  const tryCloseForm = () => {
+    if (isDirty) {
+      setTarget(null);
+      setConfirmKind('discard-form');
+    } else {
+      closeFormNow();
+    }
+  };
 
   const openCreate = () => {
     setEditing(null);
     reset({ name: '', address: '', reference: '', description: '' });
     setOpenForm(true);
   };
+
   const openEdit = (p: Place) => {
     setEditing(p);
     reset({
@@ -80,18 +100,24 @@ export function PlacesPage() {
     }
   };
 
-  const confirmDeactivate = async () => {
-    if (!target) return;
-    setDeactivating(true);
-    try {
-      await placesService.deactivate(target.id);
-      toast.success('Lugar desactivado');
-      setTarget(null);
-      list.refetch();
-    } catch {
-      toast.error('No se pudo desactivar');
-    } finally {
-      setDeactivating(false);
+  const confirmAction = async () => {
+    if (confirmKind === 'discard-form') {
+      closeFormNow();
+      return;
+    }
+    if (confirmKind === 'deactivate' && target) {
+      setActing(true);
+      try {
+        await placesService.deactivate(target.id);
+        toast.success('Lugar desactivado');
+        setTarget(null);
+        setConfirmKind(null);
+        list.refetch();
+      } catch {
+        toast.error('No se pudo desactivar');
+      } finally {
+        setActing(false);
+      }
     }
   };
 
@@ -100,7 +126,9 @@ export function PlacesPage() {
       <PageHeader
         title="Lugares"
         description="Catálogo de lugares disponibles"
-        actions={canWrite && <Button onClick={openCreate} icon={<Plus className="h-4 w-4" />}>Nuevo lugar</Button>}
+        actions={canWrite && (
+          <Button onClick={openCreate} icon={<Plus className="h-4 w-4" />}>Nuevo lugar</Button>
+        )}
       />
 
       <input
@@ -114,7 +142,10 @@ export function PlacesPage() {
       {list.loading ? (
         <p className="text-sm text-slate-500">Cargando…</p>
       ) : list.data.length === 0 ? (
-        <EmptyState title="Sin lugares" description={search ? 'Prueba con otro término.' : 'Crea el primer lugar.'} />
+        <EmptyState
+          title="Sin lugares"
+          description={search ? 'Prueba con otro término.' : 'Crea el primer lugar.'}
+        />
       ) : (
         <div className="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-200">
           <table className="hidden w-full text-sm sm:table">
@@ -134,13 +165,19 @@ export function PlacesPage() {
                     {p.reference && <p className="text-xs text-slate-500 line-clamp-1">{p.reference}</p>}
                   </td>
                   <td className="px-4 py-3 text-slate-600">{p.address}</td>
-                  <td className="px-4 py-3"><Badge variant={p.isActive ? 'green' : 'gray'}>{p.isActive ? 'Activo' : 'Inactivo'}</Badge></td>
+                  <td className="px-4 py-3">
+                    <Badge variant={p.isActive ? 'green' : 'gray'}>{p.isActive ? 'Activo' : 'Inactivo'}</Badge>
+                  </td>
                   <td className="px-4 py-3 text-right">
                     {canWrite && (
                       <div className="flex justify-end gap-1">
-                        <button onClick={() => openEdit(p)} className="rounded p-1.5 text-slate-500 hover:bg-slate-100" title="Editar"><Pencil className="h-4 w-4" /></button>
+                        <button onClick={() => openEdit(p)} className="rounded p-1.5 text-slate-500 hover:bg-slate-100" title="Editar">
+                          <Pencil className="h-4 w-4" />
+                        </button>
                         {p.isActive && (
-                          <button onClick={() => setTarget(p)} className="rounded p-1.5 text-red-500 hover:bg-red-50" title="Desactivar"><PowerOff className="h-4 w-4" /></button>
+                          <button onClick={() => { setTarget(p); setConfirmKind('deactivate'); }} className="rounded p-1.5 text-red-500 hover:bg-red-50" title="Desactivar">
+                            <PowerOff className="h-4 w-4" />
+                          </button>
                         )}
                       </div>
                     )}
@@ -162,7 +199,7 @@ export function PlacesPage() {
                 {canWrite && (
                   <div className="mt-2 flex gap-2">
                     <Button size="sm" variant="secondary" onClick={() => openEdit(p)}>Editar</Button>
-                    {p.isActive && <Button size="sm" variant="danger" onClick={() => setTarget(p)}>Desactivar</Button>}
+                    {p.isActive && <Button size="sm" variant="danger" onClick={() => { setTarget(p); setConfirmKind('deactivate'); }}>Desactivar</Button>}
                   </div>
                 )}
               </li>
@@ -173,34 +210,38 @@ export function PlacesPage() {
 
       <Pagination page={list.page} totalPages={list.totalPages} total={list.total} onPageChange={list.setPage} />
 
-      <Modal
-        open={openForm}
-        onClose={() => setOpenForm(false)}
-        title={editing ? 'Editar lugar' : 'Nuevo lugar'}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setOpenForm(false)} disabled={saving}>Cancelar</Button>
-            <Button onClick={handleSubmit(onSubmit)} loading={saving}>{editing ? 'Guardar' : 'Crear'}</Button>
-          </>
-        }
-      >
-        <form className="space-y-3" onSubmit={handleSubmit(onSubmit)}>
-          <Input label="Nombre *" id="name" {...register('name')} error={errors.name?.message} />
-          <Input label="Dirección *" id="address" {...register('address')} error={errors.address?.message} />
-          <Input label="Referencia" id="reference" {...register('reference')} />
-          <Textarea label="Descripción" id="description" rows={2} {...register('description')} />
-        </form>
-      </Modal>
+      {openForm && (
+        <Modal
+          open={openForm}
+          onClose={tryCloseForm}
+          title={editing ? 'Editar lugar' : 'Nuevo lugar'}
+          footer={
+            <>
+              <Button variant="secondary" onClick={tryCloseForm} disabled={saving}>Cancelar</Button>
+              <Button onClick={handleSubmit(onSubmit)} loading={saving}>{editing ? 'Guardar' : 'Crear'}</Button>
+            </>
+          }
+        >
+          <form className="space-y-3" onSubmit={handleSubmit(onSubmit)}>
+            <Input label="Nombre *" id="name" {...register('name')} error={errors.name?.message} />
+            <Input label="Dirección *" id="address" {...register('address')} error={errors.address?.message} />
+            <Input label="Referencia" id="reference" {...register('reference')} />
+            <Textarea label="Descripción" id="description" rows={2} {...register('description')} />
+          </form>
+        </Modal>
+      )}
 
       <ConfirmDialog
-        open={Boolean(target)}
-        title="Desactivar lugar"
-        message={`¿Desactivar "${target?.name}"?`}
-        confirmLabel="Desactivar"
+        open={Boolean(confirmKind)}
+        title={confirmKind === 'deactivate' ? 'Desactivar lugar' : 'Descartar cambios'}
+        message={confirmKind === 'deactivate'
+          ? `¿Desactivar "${target?.name}"?`
+          : 'Tienes cambios sin guardar. ¿Seguro que quieres cerrar y descartarlos?'}
+        confirmLabel={confirmKind === 'deactivate' ? 'Desactivar' : 'Descartar'}
         variant="danger"
-        loading={deactivating}
-        onConfirm={confirmDeactivate}
-        onCancel={() => setTarget(null)}
+        loading={acting}
+        onConfirm={confirmAction}
+        onCancel={() => { setTarget(null); setConfirmKind(null); }}
       />
     </div>
   );

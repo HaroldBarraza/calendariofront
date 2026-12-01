@@ -27,6 +27,7 @@ export function ConfirmDialog({
       open={open}
       onClose={onCancel}
       title={title}
+      zIndex="z-[100]"
       footer={
         <>
           <Button variant="secondary" onClick={onCancel} disabled={loading}>
